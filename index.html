@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PipCraft Mobile Bot</title>
+    <style>
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        body { background: #0b1120; color: #f8fafc; margin: 0; padding: 14px; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        h2 { margin: 0; font-size: 1.25rem; color: #38bdf8; }
+        .badge { background: #1e293b; padding: 4px 10px; border-radius: 20px; font-size: 0.75rem; color: #94a3b8; }
+        .card { background: #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #334155; }
+        .best-card { border-left: 5px solid #22c55e; background: #132a24; }
+        .alert-card { border-left: 5px solid #ef4444; background: #2c1519; display: none; }
+        .btn { width: 100%; padding: 14px; border: none; border-radius: 10px; font-weight: bold; font-size: 1rem; cursor: pointer; margin-bottom: 8px; }
+        .btn-scan { background: #2563eb; color: white; }
+        input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: white; margin-top: 6px; margin-bottom: 10px; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+        th, td { padding: 10px 6px; text-align: left; border-bottom: 1px solid #334155; }
+        .status-clean { color: #4ade80; font-weight: bold; }
+        .status-break { color: #f87171; font-weight: bold; }
+        .sig-buy { background: #166534; color: #bbf7d0; padding: 3px 7px; border-radius: 6px; font-weight: bold; }
+        .sig-sell { background: #991b1b; color: #fecaca; padding: 3px 7px; border-radius: 6px; font-weight: bold; }
+        .sig-wait { color: #94a3b8; }
+        .reason-box { font-size: 0.82rem; color: #cbd5e1; margin-top: 6px; line-height: 1.4; }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <h2>PipCraft Mobile Bot</h2>
+        <span class="badge" id="clock">--:--</span>
+    </div>
+
+    <div class="card alert-card" id="breakdownBox">
+        <strong style="color:#f87171;">⚠️ MARKET BREAKDOWN DETECTED</strong>
+        <p id="breakdownText" style="margin:6px 0 0 0; font-size:0.88rem;"></p>
+    </div>
+
+    <div class="card best-card">
+        <div style="font-size:0.78rem; color:#86efac; text-transform:uppercase; font-weight:bold;">Best Pair To Trade Right Now</div>
+        <div id="bestPair" style="font-size:1.4rem; font-weight:bold; margin:4px 0;">Tap Scan to Start</div>
+        <div class="reason-box" id="bestReason">Checks 200 EMA trend slope, ATR stability, and Pip Craft Liquidity Sweeps + FVG.</div>
+    </div>
+
+    <div class="card">
+        <label style="font-size:0.8rem; color:#94a3b8;">Your Secret ntfy Topic Name:</label>
+        <input type="text" id="ntfyTopic" value="pipcraft_bot_7741" placeholder="Type your ntfy topic">
+        <button class="btn btn-scan" onclick="runFullScan()">SCAN ALL CHARTS NOW</button>
+        <div style="font-size:0.75rem; color:#94a3b8; text-align:center;">Auto-scans every 60 seconds while open</div>
+    </div>
+
+    <div class="card" style="padding: 8px;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Pair</th>
+                    <th>Health</th>
+                    <th>Signal</th>
+                    <th>Score</th>
+                </tr>
+            </thead>
+            <tbody id="scannerBody">
+                <tr><td colspan="4" style="text-align:center; color:#94a3b8;">Tap SCAN ALL CHARTS NOW</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+<script>
+const PAIRS = [
+    { name: "XAUUSD", ticker: "GC=F" },
+    { name: "EURUSD", ticker: "EURUSD=X" },
+    { name: "GBPUSD", ticker: "GBPUSD=X" },
+    { name: "USDJPY", ticker: "USDJPY=X" },
+    { name: "EURGBP", ticker: "EURGBP=X" },
+    { name: "GBPJPY", ticker: "GBPJPY=X" }
+];
+
+let alertedBreakdowns = new Set();
+
+function updateClock() {
+    document.getElementById("clock").innerText = new Date().toTimeString().slice(0, 5);
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+async function sendAndroidNotification(title, message) {
+    const topic = document.getElementById("ntfyTopic").value.trim();
+    if (!topic) return;
+    try {
+        await fetch("https://ntfy.sh" + topic, {
+            method: "POST",
+            body: message,
+            headers: { "Title": title, "Priority": "high" }
+        });
+    } catch (e) {}
+}
+
+async function fetchCandles(ticker) {
+    const url = "https://yahoo.com" + ticker + "?interval=15m&range=5d";
+    const proxyUrl = "https://allorigins.win" + encodeURIComponent(url);
+    const res = await fetch(proxyUrl);
+    const data = await res.json();
+    const quotes = data.chart.result[0].indicators.quote[0];
+    let candles = [];
+    for (let i = 0; i < quotes.close.length; i++) {
+        if (quotes.close[i] !== null && quotes.high[i] !== null && quotes.low[i] !== null) {
+            candles.push({
+                open: quotes.open[i],
+                high: quotes.high[i],
+                low: quotes.low[i],
+                close: quotes.close[i]
+            });
+        }
+    }
+    return candles;
+}
+
+function calculateEMA(candles, period) {
+    const k = 2 / (period + 1);
+    let ema = candles[0].close;
+    let series = [ema];
+    for (let i = 1; i < candles.length; i++) {
+        ema = candles[i].close * k + ema * (1 - k);
+        series.push(ema);
+    }
+    return series;
+}
+
+function calculateATR(candles, period = 14) {
+    let trs = [];
+    for (let i = 1; i < candles.length; i++) {
+        const hl = candles[i].high - candles[i].low;
+        const hc = Math.abs(candles[i].high - candles[i - 1].close);
+        const lc = Math.abs(candles[i].low - candles[i - 1].close);
+        trs.push(Math.max(hl, hc, lc));
+    }
+    const recent = trs.slice(-period);
+    return recent.reduce((a, b) => a + b, 0) / recent.length;
+}
+
+async function runFullScan() {
+    const tbody = document.getElementById("scannerBody");
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Scanning live charts...</td></tr>';
+
+    let results = [];
+    let bestPair = null;
+    let bestScore = -999;
+    let brokenList = [];
+
+    for (let p of PAIRS) {
+        try {
+            const candles = await fetchCandles(p.ticker);
+            if (candles.length < 205) continue;
+
+            const emaSeries = calculateEMA(candles, 200);
+            const atr = calculateATR(candles, 14);
+
+            const c1 = candles[candles.length - 2];
+            const c2 = candles[candles.length - 3];
+            const c3 = candles[candles.length - 4];
+
+            const emaNow = emaSeries[emaSeries.length - 2];
+            const emaOld = emaSeries[emaSeries.length - 7];
+            const candleRange = c1.high - c1.low;
+
+            if (candleRange > (atr * 2.5)) {
+                brokenList.push(p.name);
+                results.push({ name: p.name, health: "BREAKDOWN", signal: "DO NOT TRADE", score: -1 });
+                continue;
+            } else {
+                alertedBreakdowns.delete(p.name);
+            }
+
+            const emaSlope = Math.abs(emaNow - emaOld);
+            const score = Number(((emaSlope / atr) * 100).toFixed(1));
+            const trend = c1.close > emaNow ? "BULLISH" : "BEARISH";
+
+            const lookback = candles.slice(-24, -4);
+            const liqHigh = Math.max(...lookback.map(c => c.high));
+            const liqLow = Math.min(...lookback.map(c => c.low));
+            const minFVG = atr * 0.25;
+
+            let signal = "WAIT";
+            if (trend === "BULLISH") {
+                const swept = (c2.low < liqLow || c3.low < liqLow) && (c1.close > liqLow);
+                const fvg = (c1.low - c3.high) >= minFVG;
+                if (swept && fvg) signal = "BUY";
+            } else {
+                const swept = (c2.high > liqHigh || c3.high > liqHigh) && (c1.close < liqHigh);
+                const fvg = (c3.low - c1.high) >= minFVG;
+                if (swept && fvg) signal = "SELL";
+            }
+
+            const reason = "Steady " + trend + " 200 EMA slope with calm ATR candles (no news spikes or sudden reversal wicks).";
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestPair = { name: p.name, reason: reason, signal: signal };
+            }
+
+            results.push({ name: p.name, health: "CLEAN", signal: signal, score: score });
+
+            if (signal === "BUY" || signal === "SELL") {
+                sendAndroidNotification(
+                    "PIPCRAFT " + signal + ": " + p.name,
+                    signal + " setup on " + p.name + " (M15). Why safe: " + reason
+                );
+            }
+        } catch (err) {
+            results.push({ name: p.name, health: "RETRY", signal: "WAIT", score: 0 });
+        }
+    }
+
+    const breakdownBox = document.getElementById("breakdownBox");
+    if (brokenList.length > 0) {
+        breakdownBox.style.display = "block";
+        const altName = bestPair ? bestPair.name : "WAIT (Market Unstable)";
+        const alertMsg = brokenList.join(", ") + " suffered a market breakdown! DO NOT BUY OR SELL " + brokenList.join(", ") + ". Switch to: " + altName + ".";
+        document.getElementById("breakdownText").innerText = alertMsg;
+
+        for (let b of brokenList) {
+            if (!alertedBreakdowns.has(b)) {
+                alertedBreakdowns.add(b);
+                sendAndroidNotification("BREAKDOWN: " + b, alertMsg);
+            }
+        }
+    } else {
+        breakdownBox.style.display = "none";
+    }
+
+    if (bestPair) {
+        document.getElementById("bestPair").innerText = bestPair.name + " (" + bestPair.signal + ")";
+        document.getElementById("bestReason").innerText = "Why stable: " + bestPair.reason;
+    }
+
+    tbody.innerHTML = results.map(r => {
