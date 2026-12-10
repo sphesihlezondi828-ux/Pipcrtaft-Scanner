@@ -13,17 +13,21 @@
         .card { background: #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #334155; }
         .best-card { border-left: 5px solid #22c55e; background: #132a24; }
         .alert-card { border-left: 5px solid #ef4444; background: #2c1519; display: none; }
-        .btn { width: 100%; padding: 14px; border: none; border-radius: 10px; font-weight: bold; font-size: 1rem; cursor: pointer; margin-bottom: 8px; }
+        .btn-row { display: flex; gap: 8px; margin-bottom: 8px; }
+        .btn { flex: 1; padding: 14px 10px; border: none; border-radius: 10px; font-weight: bold; font-size: 0.92rem; cursor: pointer; }
         .btn-scan { background: #2563eb; color: white; }
+        .btn-test { background: #334155; color: #e2e8f0; flex: 0.6; }
         input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: white; margin-top: 6px; margin-bottom: 10px; }
         table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
         th, td { padding: 10px 6px; text-align: left; border-bottom: 1px solid #334155; }
         .status-clean { color: #4ade80; font-weight: bold; }
         .status-break { color: #f87171; font-weight: bold; }
+        .status-warn { color: #fbbf24; font-weight: bold; }
         .sig-buy { background: #166534; color: #bbf7d0; padding: 3px 7px; border-radius: 6px; font-weight: bold; }
         .sig-sell { background: #991b1b; color: #fecaca; padding: 3px 7px; border-radius: 6px; font-weight: bold; }
         .sig-wait { color: #94a3b8; }
         .reason-box { font-size: 0.82rem; color: #cbd5e1; margin-top: 6px; line-height: 1.4; }
+        #statusLog { font-size: 0.75rem; color: #94a3b8; text-align: center; margin-top: 4px; }
     </style>
 </head>
 <body>
@@ -47,8 +51,11 @@
     <div class="card">
         <label style="font-size:0.8rem; color:#94a3b8;">Your Secret ntfy Topic Name:</label>
         <input type="text" id="ntfyTopic" value="pipcraft_bot_7741" placeholder="Type your ntfy topic">
-        <button class="btn btn-scan" onclick="runFullScan()">SCAN ALL CHARTS NOW</button>
-        <div style="font-size:0.75rem; color:#94a3b8; text-align:center;">Auto-scans every 60 seconds while open</div>
+        <div class="btn-row">
+            <button class="btn btn-scan" id="scanBtn" onclick="runFullScan()">SCAN ALL CHARTS</button>
+            <button class="btn btn-test" onclick="testPushAlert()">TEST ALERT</button>
+        </div>
+        <div id="statusLog">Ready. Auto-scans every 60s while open.</div>
     </div>
 
     <div class="card" style="padding: 8px;">
@@ -62,7 +69,7 @@
                 </tr>
             </thead>
             <tbody id="scannerBody">
-                <tr><td colspan="4" style="text-align:center; color:#94a3b8;">Tap SCAN ALL CHARTS NOW</td></tr>
+                <tr><td colspan="4" style="text-align:center; color:#94a3b8;">Tap SCAN ALL CHARTS above</td></tr>
             </tbody>
         </table>
     </div>
@@ -89,32 +96,53 @@ async function sendAndroidNotification(title, message) {
     const topic = document.getElementById("ntfyTopic").value.trim();
     if (!topic) return;
     try {
-        await fetch("https://ntfy.sh" + topic, {
+        await fetch("https://ntfy.sh" + encodeURIComponent(topic), {
             method: "POST",
             body: message,
             headers: { "Title": title, "Priority": "high" }
         });
-    } catch (e) {}
+    } catch (e) {
+        document.getElementById("statusLog").innerText = "Notification network error.";
+    }
+}
+
+async function testPushAlert() {
+    document.getElementById("statusLog").innerText = "Sending test alert to ntfy...";
+    await sendAndroidNotification(
+        "PipCraft Bot Connected!",
+        "Your Android scanner is working and ready to alert you."
+    );
+    document.getElementById("statusLog").innerText = "Test alert sent! Check your ntfy app.";
 }
 
 async function fetchCandles(ticker) {
-    const url = "https://yahoo.com" + ticker + "?interval=15m&range=5d";
-    const proxyUrl = "https://allorigins.win" + encodeURIComponent(url);
-    const res = await fetch(proxyUrl);
-    const data = await res.json();
-    const quotes = data.chart.result[0].indicators.quote[0];
-    let candles = [];
-    for (let i = 0; i < quotes.close.length; i++) {
-        if (quotes.close[i] !== null && quotes.high[i] !== null && quotes.low[i] !== null) {
-            candles.push({
-                open: quotes.open[i],
-                high: quotes.high[i],
-                low: quotes.low[i],
-                close: quotes.close[i]
-            });
-        }
+    const yahooUrl = "https://yahoo.com" + encodeURIComponent(ticker) + "?interval=15m&range=5d";
+    const proxies = [
+        "https://allorigins.win" + encodeURIComponent(yahooUrl),
+        "https://corsproxy.io?" + encodeURIComponent(yahooUrl)
+    ];
+
+    for (let proxy of proxies) {
+        try {
+            const res = await fetch(proxy);
+            if (!res.ok) continue;
+            const data = await res.json();
+            const quotes = data.chart.result[0].indicators.quote[0];
+            let candles = [];
+            for (let i = 0; i < quotes.close.length; i++) {
+                if (quotes.close[i] !== null && quotes.high[i] !== null && quotes.low[i] !== null) {
+                    candles.push({
+                        open: quotes.open[i],
+                        high: quotes.high[i],
+                        low: quotes.low[i],
+                        close: quotes.close[i]
+                    });
+                }
+            }
+            if (candles.length > 205) return candles;
+        } catch (e) {}
     }
-    return candles;
+    throw new Error("Feed busy");
 }
 
 function calculateEMA(candles, period) {
@@ -141,8 +169,14 @@ function calculateATR(candles, period = 14) {
 }
 
 async function runFullScan() {
+    const btn = document.getElementById("scanBtn");
+    const statusLog = document.getElementById("statusLog");
     const tbody = document.getElementById("scannerBody");
-    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Scanning live charts...</td></tr>';
+
+    btn.disabled = true;
+    btn.innerText = "SCANNING...";
+    statusLog.innerText = "Fetching live 15m charts...";
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#38bdf8;">Scanning live charts...</td></tr>';
 
     let results = [];
     let bestPair = null;
@@ -150,10 +184,9 @@ async function runFullScan() {
     let brokenList = [];
 
     for (let p of PAIRS) {
+        statusLog.innerText = "Scanning " + p.name + "...";
         try {
             const candles = await fetchCandles(p.ticker);
-            if (candles.length < 205) continue;
-
             const emaSeries = calculateEMA(candles, 200);
             const atr = calculateATR(candles, 14);
 
@@ -200,39 +233,3 @@ async function runFullScan() {
                 bestPair = { name: p.name, reason: reason, signal: signal };
             }
 
-            results.push({ name: p.name, health: "CLEAN", signal: signal, score: score });
-
-            if (signal === "BUY" || signal === "SELL") {
-                sendAndroidNotification(
-                    "PIPCRAFT " + signal + ": " + p.name,
-                    signal + " setup on " + p.name + " (M15). Why safe: " + reason
-                );
-            }
-        } catch (err) {
-            results.push({ name: p.name, health: "RETRY", signal: "WAIT", score: 0 });
-        }
-    }
-
-    const breakdownBox = document.getElementById("breakdownBox");
-    if (brokenList.length > 0) {
-        breakdownBox.style.display = "block";
-        const altName = bestPair ? bestPair.name : "WAIT (Market Unstable)";
-        const alertMsg = brokenList.join(", ") + " suffered a market breakdown! DO NOT BUY OR SELL " + brokenList.join(", ") + ". Switch to: " + altName + ".";
-        document.getElementById("breakdownText").innerText = alertMsg;
-
-        for (let b of brokenList) {
-            if (!alertedBreakdowns.has(b)) {
-                alertedBreakdowns.add(b);
-                sendAndroidNotification("BREAKDOWN: " + b, alertMsg);
-            }
-        }
-    } else {
-        breakdownBox.style.display = "none";
-    }
-
-    if (bestPair) {
-        document.getElementById("bestPair").innerText = bestPair.name + " (" + bestPair.signal + ")";
-        document.getElementById("bestReason").innerText = "Why stable: " + bestPair.reason;
-    }
-
-    tbody.innerHTML = results.map(r => {
